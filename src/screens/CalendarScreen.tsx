@@ -139,7 +139,7 @@ const CalendarScreen = () => {
     return (
         <View className="flex-1 bg-background">
             <StatusBar barStyle="light-content" />
-            <ScreenHeader title="Journal" subtitle="Daily P&L from closed paper trades" />
+            <ScreenHeader title="Journal" subtitle="Realized P&L per day, net of charges" />
             <ScrollView
                 className="flex-1"
                 contentContainerStyle={{ paddingHorizontal: 20 }}
@@ -155,7 +155,12 @@ const CalendarScreen = () => {
                     <Text className="text-text-muted text-xs font-semibold mt-1">
                         {monthDays.length
                             ? `${monthDays.length} trading ${monthDays.length === 1 ? 'day' : 'days'} · ${winDays} in profit`
-                            : 'No closed trades this month'}
+                            : 'No trades this month'}
+                    </Text>
+                    {/* Each day is booked profit minus every charge paid that day (a broker
+                        ledger), so buying charges on positions still held count too. */}
+                    <Text className="text-text-muted text-[11px] mt-2">
+                        Charges count on the day they're paid, including buys you still hold. Open positions' gains are not included until sold.
                     </Text>
                     {!monthDays.length && latest && (
                         <Pressable onPress={() => { const [y, m] = latest.split('-').map(Number); setCurrentMonth(new Date(y, m - 1, 1)); }}
