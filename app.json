@@ -1,7 +1,7 @@
 {
   "expo": {
     "name": "TradeMasterMobile",
-    "slug": "TradeMasterMobile",
+    "slug": "trade-master-mobile",
     "scheme": "trademaster",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -20,7 +20,10 @@
         "backgroundColor": "#0E1116"
       },
       "edgeToEdgeEnabled": true,
-      "predictiveBackGestureEnabled": false
+      "predictiveBackGestureEnabled": false,
+      "permissions": [
+        "android.permission.CAMERA"
+      ]
     },
     "ios": {
       "supportsTablet": true,
@@ -34,10 +37,10 @@
     },
     "extra": {
       "eas": {
-        "projectId": "f80b9dfa-eb92-418d-b96b-4c97875c383c"
+        "projectId": "cfdb5737-caa1-41ec-a7ca-4c6566edee03"
       }
     },
-    "owner": "souranj",
+    "owner": "soumyaranjanghs-team",
     "plugins": [
       "expo-secure-store",
       [
