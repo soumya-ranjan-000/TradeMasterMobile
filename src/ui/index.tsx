@@ -14,12 +14,14 @@ import { haptic } from '../haptics';
  * Large left-aligned title (iOS large-title / Material top app bar pattern).
  * `onBack` adds a back button above the title; `right` takes icon buttons.
  */
-export function ScreenHeader({ title, subtitle, onBack, right, compact = false }: {
+export function ScreenHeader({ title, subtitle, onBack, right, compact = false, insetTop = true }: {
     title: string; subtitle?: string; onBack?: () => void; right?: React.ReactNode; compact?: boolean;
+    /** false when the screen pads the status bar itself (a header that scrolls under a pinned bar). */
+    insetTop?: boolean;
 }) {
     const insets = useSafeAreaInsets();
     return (
-        <View className="px-5 pb-3" style={{ paddingTop: Math.max(insets.top, 12) + 12 }}>
+        <View className="px-5 pb-3" style={{ paddingTop: insetTop ? Math.max(insets.top, 12) + 12 : 12 }}>
             {(onBack || (compact && right)) && (
                 <View className="flex-row items-center justify-between mb-2">
                     {onBack ? <IconButton label="Back" onPress={onBack}><ChevronLeft size={22} color={colors.textPrimary} /></IconButton> : <View />}

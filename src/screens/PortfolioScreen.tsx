@@ -3,6 +3,7 @@ import { toast } from '../components/Toast';
 import { ScreenHeader, IconButton, confirmAction } from '../ui';
 import { colors, signColor } from '../theme';
 import { inr, istClock, istDate, istDayKey, istDayLabel, istWhen, portfolioSummary } from '../format';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { View, Text, FlatList, RefreshControl, TouchableOpacity, ScrollView, StatusBar, Modal, TextInput, KeyboardAvoidingView, Platform, ActivityIndicator, Alert } from 'react-native';
 import { useFocusEffect, useNavigation, CompositeNavigationProp, useIsFocused } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -26,6 +27,8 @@ import { usePositions } from '../context/PositionContext';
 type TradeStyle = 'intraday' | 'swing';
 type StyleFilter = 'all' | TradeStyle;
 const STYLE_FILTER_KEY = 'PORTFOLIO_STYLE_FILTER';
+/** The list's first item: the Positions/Orders bar, pinned while scrolling. */
+const STICKY_BAR = { itemType: 'STICKY_BAR' };
 const tradeStyle = (product?: string | null): TradeStyle => (product === 'DELIVERY' ? 'swing' : 'intraday');
 const STYLE_LABEL: Record<TradeStyle, string> = { intraday: 'Intraday', swing: 'Swing' };
 const STYLE_HINT: Record<TradeStyle, string> = {
@@ -894,222 +897,238 @@ const PortfolioScreen = () => {
         return <TradeRow item={item} expanded={expandedTrades.includes(item.id)} openPnl={openPnlByPosition[item.id]}
             onToggle={toggleTrade} onSelect={setSelectedOrder} />;
     }, [ticks, marketOpen, opensAtMs, loading, clockTick, onCancelOrder, expandedTrades, toggleTrade, openPnlByPosition]);
+    const insets = useSafeAreaInsets();
+    // Switching tab or filter while the bar is pinned starts the new list at its
+    // top, right under the bar, instead of somewhere in the middle of it.
+    const listRef = useRef<FlatList<any>>(null);
+    const headerH = useRef(0);
+    const scrollY = useRef(0);
+    React.useEffect(() => {
+        if (headerH.current > 0 && scrollY.current > headerH.current) {
+            listRef.current?.scrollToOffset({ offset: headerH.current, animated: false });
+        }
+    }, [activeTab, styleFilter]);
+    const onRefresh = useCallback(() => {
+        setLoading(true);
+        fetchData().finally(() => setLoading(false));
+    }, []);  // eslint-disable-line react-hooks/exhaustive-deps
+
+    // Title and account summary: scroll away with the list.
+    const listHeader = (
+        <View onLayout={e => { headerH.current = e.nativeEvent.layout.height; }}>
+        <ScreenHeader
+            insetTop={false}
+            title="Portfolio"
+            subtitle="Paper trading"
+            right={<IconButton label="Performance analytics" onPress={() => navigation.navigate('Performance')}>
+                <BarChart3 size={18} color={colors.primary} />
+            </IconButton>}
+        />
+
+        {/* Summary: what the account is worth and how it splits */}
+        <View className="px-5 mb-4">
+            <View className="bg-surface rounded-3xl border border-border p-4">
+                {accounts.length > 1 && (
+                    <View className="flex-row bg-background rounded-xl p-1 mb-3" accessibilityRole="tablist">
+                        {accounts.map(a => {
+                            const active = a.user_id === userId;
+                            return (
+                                <TouchableOpacity key={a.user_id} onPress={() => switchAccount(a.user_id)}
+                                    accessibilityRole="tab" accessibilityState={{ selected: active }}
+                                    accessibilityLabel={`${accountLabel(a)} account`}
+                                    className={`flex-1 py-1.5 rounded-lg items-center ${active ? 'bg-primary/20' : ''}`}>
+                                    <Text className={`text-xs font-bold ${active ? 'text-primary' : 'text-text-muted'}`}>{accountLabel(a)}</Text>
+                                </TouchableOpacity>
+                            );
+                        })}
+                    </View>
+                )}
+                <Text className="text-text-muted text-xs font-semibold">Account value</Text>
+                <Text className="text-text-primary text-[28px] font-black mt-0.5" style={{ fontVariant: ['tabular-nums'] }}>
+                    {sum.accountValue != null ? inr(sum.accountValue) : '—'}
+                </Text>
+                <Text className="text-[13px] font-bold" style={{ color: signColor(sum.todayPnl) }}
+                    accessibilityLabel={`Today's P&L ${inr(sum.todayPnl, { sign: true })}: closed today plus today's move on open positions`}>
+                    {inr(sum.todayPnl, { sign: true })} today
+                </Text>
+                <View className="flex-row mt-3 pt-3 border-t border-border">
+                    <View className="flex-1">
+                        <Text className="text-text-muted text-xs font-semibold">Cash</Text>
+                        <Text className="text-text-primary text-sm font-bold mt-0.5" style={{ fontVariant: ['tabular-nums'] }}>{sum.cash != null ? inr(sum.cash, { compact: true }) : '—'}</Text>
+                    </View>
+                    <View className="flex-1">
+                        <Text className="text-text-muted text-xs font-semibold">Current value</Text>
+                        <Text className="text-text-primary text-sm font-bold mt-0.5" style={{ fontVariant: ['tabular-nums'] }}>{inr(sum.currentValue, { compact: true })}</Text>
+                    </View>
+                    <View className="flex-1 items-end">
+                        <Text className="text-text-muted text-xs font-semibold">Unrealized P&L</Text>
+                        <Text className="text-sm font-bold mt-0.5" style={{ color: signColor(sum.unrealized), fontVariant: ['tabular-nums'] }}>
+                            {inr(sum.unrealized, { sign: true, compact: true })}
+                        </Text>
+                    </View>
+                </View>
+                {account?.kind === 'lab' && (
+                    <View className="mt-2">
+                        {!fundsOpen ? (
+                            <View className="flex-row items-center justify-between">
+                                <Text className="text-text-muted text-xs font-semibold" style={{ fontVariant: ['tabular-nums'] }}>
+                                    {(account.net_deposits ?? 0) > 0 ? `Top-ups ${inr(account.net_deposits, { decimals: 0 })} · not profit` : 'Lab: virtual money for testing'}
+                                </Text>
+                                <TouchableOpacity onPress={() => setFundsOpen(true)} accessibilityRole="button" accessibilityLabel="Add funds to the lab">
+                                    <Text className="text-primary text-xs font-bold">+ Add funds</Text>
+                                </TouchableOpacity>
+                            </View>
+                        ) : (
+                            <View>
+                                <View className="flex-row items-center">
+                                    <Text className="text-text-muted text-xs font-semibold mr-2">Add ₹</Text>
+                                    <TextInput value={fundsAmount} onChangeText={setFundsAmount} keyboardType="number-pad"
+                                        accessibilityLabel="Amount to add"
+                                        className="flex-1 bg-background border border-border rounded-lg px-2 py-1.5 text-text-primary text-sm font-bold" />
+                                    <TouchableOpacity onPress={submitFunds} disabled={fundsBusy}
+                                        className="ml-2 bg-primary rounded-lg px-3 py-1.5" accessibilityRole="button">
+                                        {fundsBusy ? <ActivityIndicator size="small" color="#fff" /> : <Text className="text-white text-xs font-bold">Add</Text>}
+                                    </TouchableOpacity>
+                                    <TouchableOpacity onPress={() => setFundsOpen(false)} className="ml-2" accessibilityRole="button">
+                                        <Text className="text-text-muted text-xs font-bold">Cancel</Text>
+                                    </TouchableOpacity>
+                                </View>
+                                <Text className="text-text-muted text-[11px] mt-1.5">Virtual money for the lab only. Recorded as a top-up, so returns stay measured on the money put in.</Text>
+                            </View>
+                        )}
+                    </View>
+                )}
+                {account?.kind === 'real' && (
+                    <Text className="text-text-muted text-xs mt-2">Treated as real money: never topped up, never reset.</Text>
+                )}
+                {reserved > 0 && (
+                    <View className="flex-row items-center mt-2" accessibilityLabel={`${inr(reserved, { decimals: 0 })} held for pending orders, not included in cash`}>
+                        <Lock size={11} color={colors.textMuted} />
+                        <Text className="text-text-muted text-xs font-semibold ml-1.5" style={{ fontVariant: ['tabular-nums'] }}>
+                            Held for orders {inr(reserved, { decimals: 0 })} · not in Cash
+                        </Text>
+                    </View>
+                )}
+            </View>
+        </View>
+        </View>
+    );
+
+    // Positions/Orders switch and the style chips: pinned to the top once the
+    // summary has scrolled off, so the list gets the whole screen.
+    const stickyBar = (
+        <View className="bg-background pt-3">
+        {/* Compact Premium Selector */}
+        <View className="px-4 mb-4">
+            <View className="bg-surface p-1.5 rounded-xl flex-row border border-border">
+                <TouchableOpacity
+                    onPress={() => setActiveTab('POSITIONS')}
+                    className={`flex-1 py-2.5 rounded-lg flex-row items-center justify-center ${activeTab === 'POSITIONS' ? 'bg-background border border-border/50' : ''}`}
+                >
+                    <Layers size={14} color={activeTab === 'POSITIONS' ? '#00E0A1' : '#6B7280'} className="mr-2" />
+                    <Text className={`font-bold text-xs ${activeTab === 'POSITIONS' ? 'text-text-primary' : 'text-text-muted'}`}>Positions</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                    onPress={() => setActiveTab('ORDERS')}
+                    className={`flex-1 py-2.5 rounded-lg flex-row items-center justify-center ${activeTab === 'ORDERS' ? 'bg-background border border-border/50' : ''}`}
+                >
+                    <History size={14} color={activeTab === 'ORDERS' ? '#00E0A1' : '#6B7280'} className="mr-2" />
+                    <Text className={`font-bold text-xs ${activeTab === 'ORDERS' ? 'text-text-primary' : 'text-text-muted'}`}>Orders</Text>
+                </TouchableOpacity>
+            </View>
+        </View>
+
+        {/* Intraday / swing filter */}
+        <View className="px-4 mb-3 flex-row" accessibilityRole="radiogroup" accessibilityLabel="Show intraday, swing or all">
+            {(['all', 'intraday', 'swing'] as const).map(v => {
+                const on = styleFilter === v;
+                const onCls = v === 'swing' ? 'bg-swing/15 border-swing/40' : v === 'intraday' ? 'bg-intraday/15 border-intraday/40' : 'bg-surfaceHighlight border-text-muted/40';
+                const onText = v === 'swing' ? 'text-swing' : v === 'intraday' ? 'text-intraday' : 'text-text-primary';
+                const label = v === 'all' ? 'All' : STYLE_LABEL[v];
+                return (
+                    <TouchableOpacity key={v} onPress={() => chooseStyle(v)}
+                        accessibilityRole="radio" accessibilityState={{ selected: on }}
+                        accessibilityLabel={`${label}, ${styleCounts[v]}`}
+                        accessibilityHint={v === 'all' ? 'Intraday and swing' : STYLE_HINT[v]}
+                        className={`mr-2 px-3 py-1.5 rounded-full border flex-row items-center ${on ? onCls : 'bg-surface border-border'}`}>
+                        <Text className={`text-xs font-bold ${on ? onText : 'text-text-muted'}`}>{label}</Text>
+                        <Text className={`text-[11px] font-bold ml-1.5 ${on ? onText : 'text-text-muted'}`}
+                            style={{ fontVariant: ['tabular-nums'] }}>{styleCounts[v]}</Text>
+                    </TouchableOpacity>
+                );
+            })}
+        </View>
+        </View>
+    );
+
+    const showingPositions = activeTab === 'POSITIONS';
+    // Item 0 is the sticky bar (index 1 in the scroll view, after the list header).
+    const listData = useMemo(
+        () => [STICKY_BAR, ...(showingPositions ? shownPositions : tradeData)],
+        [showingPositions, shownPositions, tradeData]);
+    // Rebuilt every render on purpose: the sticky bar's chips and counts change with state.
+    const renderListItem = ({ item }: { item: any }) => {
+        if (item === STICKY_BAR) return stickyBar;
+        return <View className="px-4">{showingPositions ? renderPosition({ item }) : renderOrder({ item })}</View>;
+    };
+    const listKey = useCallback((item: any, index: number) => {
+        if (item === STICKY_BAR) return 'sticky-bar';
+        if (showingPositions) return `${item.symbol}-${item.position_id || ''}`;
+        return item.itemType === 'HEADER' ? `header-${item.title}-${index}` : String(item.id || item.order_id || index);
+    }, [showingPositions]);
+    const listEmpty = listData.length === 1 ? (
+        loading ? (
+            <View className="items-center mt-20">
+                <ActivityIndicator size="large" color="#00E0A1" />
+                <Text className="text-text-muted font-bold mt-4">{showingPositions ? 'Loading Positions...' : 'Loading Order History...'}</Text>
+            </View>
+        ) : showingPositions ? (
+            <View className="items-center mt-20 opacity-50 px-10">
+                <Layers size={48} color="#2A2E39" />
+                <Text className="text-text-muted text-lg font-bold mt-4">
+                    {styleFilter === 'all' ? 'No Open Positions' : `No ${STYLE_LABEL[styleFilter]} Positions`}
+                </Text>
+                <Text className="text-text-muted text-center mt-2">
+                    {styleFilter === 'all' || !livePositions.length
+                        ? "You don't have any active trades currently."
+                        : `Switch to All to see the other ${livePositions.length}.`}
+                </Text>
+            </View>
+        ) : (
+            <View className="items-center mt-20 opacity-50 px-10">
+                <History size={48} color="#2A2E39" />
+                <Text className="text-text-muted text-lg font-bold mt-4">
+                    {styleFilter === 'all' ? 'No Trade History' : `No ${STYLE_LABEL[styleFilter]} Orders`}
+                </Text>
+                <Text className="text-text-muted text-center mt-2">
+                    {styleFilter === 'all' ? 'Your completed trades will appear here.' : 'Switch to All to see the rest.'}
+                </Text>
+            </View>
+        )
+    ) : null;
+
     return (
         <View className="flex-1 bg-background">
             <StatusBar barStyle="light-content" backgroundColor="#0E1116" />
+            {/* Status-bar spacer: the pinned bar stops below it, not under the clock. */}
+            <View className="bg-background" style={{ height: insets.top }} />
 
-            <ScreenHeader
-                title="Portfolio"
-                subtitle="Paper trading"
-                right={<IconButton label="Performance analytics" onPress={() => navigation.navigate('Performance')}>
-                    <BarChart3 size={18} color={colors.primary} />
-                </IconButton>}
+            {/* One scrolling list: header and summary scroll off, the tab bar sticks. */}
+            <FlatList
+                ref={listRef}
+                data={listData}
+                onScroll={e => { scrollY.current = e.nativeEvent.contentOffset.y; }}
+                scrollEventThrottle={32}
+                keyExtractor={listKey}
+                renderItem={renderListItem}
+                ListHeaderComponent={listHeader}
+                ListFooterComponent={listEmpty}
+                stickyHeaderIndices={[1]}
+                contentContainerStyle={{ paddingBottom: 100 }}
+                refreshControl={
+                    <RefreshControl refreshing={loading} onRefresh={onRefresh} tintColor="#00E0A1" colors={["#00E0A1"]} />
+                }
             />
-
-            {/* Summary: what the account is worth and how it splits */}
-            <View className="px-5 mb-4">
-                <View className="bg-surface rounded-3xl border border-border p-4">
-                    {accounts.length > 1 && (
-                        <View className="flex-row bg-background rounded-xl p-1 mb-3" accessibilityRole="tablist">
-                            {accounts.map(a => {
-                                const active = a.user_id === userId;
-                                return (
-                                    <TouchableOpacity key={a.user_id} onPress={() => switchAccount(a.user_id)}
-                                        accessibilityRole="tab" accessibilityState={{ selected: active }}
-                                        accessibilityLabel={`${accountLabel(a)} account`}
-                                        className={`flex-1 py-1.5 rounded-lg items-center ${active ? 'bg-primary/20' : ''}`}>
-                                        <Text className={`text-xs font-bold ${active ? 'text-primary' : 'text-text-muted'}`}>{accountLabel(a)}</Text>
-                                    </TouchableOpacity>
-                                );
-                            })}
-                        </View>
-                    )}
-                    <Text className="text-text-muted text-xs font-semibold">Account value</Text>
-                    <Text className="text-text-primary text-[28px] font-black mt-0.5" style={{ fontVariant: ['tabular-nums'] }}>
-                        {sum.accountValue != null ? inr(sum.accountValue) : '—'}
-                    </Text>
-                    <Text className="text-[13px] font-bold" style={{ color: signColor(sum.todayPnl) }}
-                        accessibilityLabel={`Today's P&L ${inr(sum.todayPnl, { sign: true })}: closed today plus today's move on open positions`}>
-                        {inr(sum.todayPnl, { sign: true })} today
-                    </Text>
-                    <View className="flex-row mt-3 pt-3 border-t border-border">
-                        <View className="flex-1">
-                            <Text className="text-text-muted text-xs font-semibold">Cash</Text>
-                            <Text className="text-text-primary text-sm font-bold mt-0.5" style={{ fontVariant: ['tabular-nums'] }}>{sum.cash != null ? inr(sum.cash, { compact: true }) : '—'}</Text>
-                        </View>
-                        <View className="flex-1">
-                            <Text className="text-text-muted text-xs font-semibold">Current value</Text>
-                            <Text className="text-text-primary text-sm font-bold mt-0.5" style={{ fontVariant: ['tabular-nums'] }}>{inr(sum.currentValue, { compact: true })}</Text>
-                        </View>
-                        <View className="flex-1 items-end">
-                            <Text className="text-text-muted text-xs font-semibold">Unrealized P&L</Text>
-                            <Text className="text-sm font-bold mt-0.5" style={{ color: signColor(sum.unrealized), fontVariant: ['tabular-nums'] }}>
-                                {inr(sum.unrealized, { sign: true, compact: true })}
-                            </Text>
-                        </View>
-                    </View>
-                    {account?.kind === 'lab' && (
-                        <View className="mt-2">
-                            {!fundsOpen ? (
-                                <View className="flex-row items-center justify-between">
-                                    <Text className="text-text-muted text-xs font-semibold" style={{ fontVariant: ['tabular-nums'] }}>
-                                        {(account.net_deposits ?? 0) > 0 ? `Top-ups ${inr(account.net_deposits, { decimals: 0 })} · not profit` : 'Lab: virtual money for testing'}
-                                    </Text>
-                                    <TouchableOpacity onPress={() => setFundsOpen(true)} accessibilityRole="button" accessibilityLabel="Add funds to the lab">
-                                        <Text className="text-primary text-xs font-bold">+ Add funds</Text>
-                                    </TouchableOpacity>
-                                </View>
-                            ) : (
-                                <View>
-                                    <View className="flex-row items-center">
-                                        <Text className="text-text-muted text-xs font-semibold mr-2">Add ₹</Text>
-                                        <TextInput value={fundsAmount} onChangeText={setFundsAmount} keyboardType="number-pad"
-                                            accessibilityLabel="Amount to add"
-                                            className="flex-1 bg-background border border-border rounded-lg px-2 py-1.5 text-text-primary text-sm font-bold" />
-                                        <TouchableOpacity onPress={submitFunds} disabled={fundsBusy}
-                                            className="ml-2 bg-primary rounded-lg px-3 py-1.5" accessibilityRole="button">
-                                            {fundsBusy ? <ActivityIndicator size="small" color="#fff" /> : <Text className="text-white text-xs font-bold">Add</Text>}
-                                        </TouchableOpacity>
-                                        <TouchableOpacity onPress={() => setFundsOpen(false)} className="ml-2" accessibilityRole="button">
-                                            <Text className="text-text-muted text-xs font-bold">Cancel</Text>
-                                        </TouchableOpacity>
-                                    </View>
-                                    <Text className="text-text-muted text-[11px] mt-1.5">Virtual money for the lab only. Recorded as a top-up, so returns stay measured on the money put in.</Text>
-                                </View>
-                            )}
-                        </View>
-                    )}
-                    {account?.kind === 'real' && (
-                        <Text className="text-text-muted text-xs mt-2">Treated as real money: never topped up, never reset.</Text>
-                    )}
-                    {reserved > 0 && (
-                        <View className="flex-row items-center mt-2" accessibilityLabel={`${inr(reserved, { decimals: 0 })} held for pending orders, not included in cash`}>
-                            <Lock size={11} color={colors.textMuted} />
-                            <Text className="text-text-muted text-xs font-semibold ml-1.5" style={{ fontVariant: ['tabular-nums'] }}>
-                                Held for orders {inr(reserved, { decimals: 0 })} · not in Cash
-                            </Text>
-                        </View>
-                    )}
-                </View>
-            </View>
-
-            {/* Compact Premium Selector */}
-            <View className="px-4 mb-4">
-                <View className="bg-surface p-1.5 rounded-xl flex-row border border-border">
-                    <TouchableOpacity
-                        onPress={() => setActiveTab('POSITIONS')}
-                        className={`flex-1 py-2.5 rounded-lg flex-row items-center justify-center ${activeTab === 'POSITIONS' ? 'bg-background border border-border/50' : ''}`}
-                    >
-                        <Layers size={14} color={activeTab === 'POSITIONS' ? '#00E0A1' : '#6B7280'} className="mr-2" />
-                        <Text className={`font-bold text-xs ${activeTab === 'POSITIONS' ? 'text-text-primary' : 'text-text-muted'}`}>Positions</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                        onPress={() => setActiveTab('ORDERS')}
-                        className={`flex-1 py-2.5 rounded-lg flex-row items-center justify-center ${activeTab === 'ORDERS' ? 'bg-background border border-border/50' : ''}`}
-                    >
-                        <History size={14} color={activeTab === 'ORDERS' ? '#00E0A1' : '#6B7280'} className="mr-2" />
-                        <Text className={`font-bold text-xs ${activeTab === 'ORDERS' ? 'text-text-primary' : 'text-text-muted'}`}>Orders</Text>
-                    </TouchableOpacity>
-                </View>
-            </View>
-
-            {/* Intraday / swing filter */}
-            <View className="px-4 mb-3 flex-row" accessibilityRole="radiogroup" accessibilityLabel="Show intraday, swing or all">
-                {(['all', 'intraday', 'swing'] as const).map(v => {
-                    const on = styleFilter === v;
-                    const onCls = v === 'swing' ? 'bg-swing/15 border-swing/40' : v === 'intraday' ? 'bg-intraday/15 border-intraday/40' : 'bg-surfaceHighlight border-text-muted/40';
-                    const onText = v === 'swing' ? 'text-swing' : v === 'intraday' ? 'text-intraday' : 'text-text-primary';
-                    const label = v === 'all' ? 'All' : STYLE_LABEL[v];
-                    return (
-                        <TouchableOpacity key={v} onPress={() => chooseStyle(v)}
-                            accessibilityRole="radio" accessibilityState={{ selected: on }}
-                            accessibilityLabel={`${label}, ${styleCounts[v]}`}
-                            accessibilityHint={v === 'all' ? 'Intraday and swing' : STYLE_HINT[v]}
-                            className={`mr-2 px-3 py-1.5 rounded-full border flex-row items-center ${on ? onCls : 'bg-surface border-border'}`}>
-                            <Text className={`text-xs font-bold ${on ? onText : 'text-text-muted'}`}>{label}</Text>
-                            <Text className={`text-[11px] font-bold ml-1.5 ${on ? onText : 'text-text-muted'}`}
-                                style={{ fontVariant: ['tabular-nums'] }}>{styleCounts[v]}</Text>
-                        </TouchableOpacity>
-                    );
-                })}
-            </View>
-
-            {/* List */}
-            {activeTab === 'POSITIONS' ? (
-                <FlatList
-                    data={shownPositions}
-                    keyExtractor={(item) => `${item.symbol}-${item.position_id || ''}`}
-                    contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 100 }}
-                    renderItem={renderPosition}
-                    refreshControl={
-                        <RefreshControl
-                            refreshing={loading}
-                            onRefresh={() => {
-                                setLoading(true);
-                                fetchData().finally(() => setLoading(false));
-                            }}
-                            tintColor="#00E0A1"
-                            colors={["#00E0A1"]}
-                        />
-                    }
-                    ListEmptyComponent={
-                        loading ? (
-                            <View className="items-center mt-20">
-                                <ActivityIndicator size="large" color="#00E0A1" />
-                                <Text className="text-text-muted font-bold mt-4">Loading Positions...</Text>
-                            </View>
-                        ) : (
-                            <View className="items-center mt-20 opacity-50 px-10">
-                                <Layers size={48} color="#2A2E39" />
-                                <Text className="text-text-muted text-lg font-bold mt-4">
-                                    {styleFilter === 'all' ? 'No Open Positions' : `No ${STYLE_LABEL[styleFilter]} Positions`}
-                                </Text>
-                                <Text className="text-text-muted text-center mt-2">
-                                    {styleFilter === 'all' || !livePositions.length
-                                        ? "You don't have any active trades currently."
-                                        : `Switch to All to see the other ${livePositions.length}.`}
-                                </Text>
-                            </View>
-                        )
-                    }
-                />
-            ) : (
-                <FlatList
-                    data={tradeData}
-                    keyExtractor={(item, index) => item.itemType === 'HEADER' ? `header-${item.title}-${index}` : String(item.id || item.order_id || index)}
-                    contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 100 }}
-                    renderItem={renderOrder}
-                    refreshControl={
-                        <RefreshControl
-                            refreshing={loading}
-                            onRefresh={() => {
-                                setLoading(true);
-                                fetchData().finally(() => setLoading(false));
-                            }}
-                            tintColor="#00E0A1"
-                            colors={["#00E0A1"]}
-                        />
-                    }
-                    ListEmptyComponent={
-                        loading ? (
-                            <View className="items-center mt-20">
-                                <ActivityIndicator size="large" color="#00E0A1" />
-                                <Text className="text-text-muted font-bold mt-4">Loading Order History...</Text>
-                            </View>
-                        ) : (
-                            <View className="items-center mt-20 opacity-50 px-10">
-                                <History size={48} color="#2A2E39" />
-                                <Text className="text-text-muted text-lg font-bold mt-4">
-                                    {styleFilter === 'all' ? 'No Trade History' : `No ${STYLE_LABEL[styleFilter]} Orders`}
-                                </Text>
-                                <Text className="text-text-muted text-center mt-2">
-                                    {styleFilter === 'all' ? 'Your completed trades will appear here.' : 'Switch to All to see the rest.'}
-                                </Text>
-                            </View>
-                        )
-                    }
-                />
-            )}
             {/* Modify Risk Modal */}
             <Modal
                 visible={!!modifyingPos}
