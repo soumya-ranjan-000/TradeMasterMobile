@@ -510,15 +510,19 @@ const PortfolioScreen = () => {
     }, [positions, pendingSymbolsKey]);
     const ticks = useLivePrices(tickKeys, !isFocused);
 
-    // Apply live prices to positions for real-time P&L. A position whose tick did
-    // not change keeps its previous object, so its memoized row is not re-rendered.
+    // Apply live prices to positions for real-time P&L, during the session only.
+    // Outside it the server's stored prices stand (its last Breeze trade, the price
+    // stops and targets used): after the close the quote fallback answers with
+    // Yahoo's official close, which put the phone ~Rs 150 off the web (1 Dec 2026).
+    // A position whose tick did not change keeps its previous object, so its
+    // memoized row is not re-rendered.
     const livePosCache = useRef(new Map<any, { tick: Tick; value: any }>());
     const livePositions = React.useMemo(() => {
         const prevCache = livePosCache.current;
         const nextCache = new Map<any, { tick: Tick; value: any }>();
         const result = positions.map(pos => {
             const stock_code = pos.symbol.split('.')[0].toUpperCase();
-            const tick = ticks[`NSE:${stock_code}`];
+            const tick = marketOpen ? ticks[`NSE:${stock_code}`] : undefined;
             if (tick) {
                 const hit = prevCache.get(pos);
                 if (hit && hit.tick === tick) {
@@ -541,7 +545,7 @@ const PortfolioScreen = () => {
         });
         livePosCache.current = nextCache;
         return result;
-    }, [positions, ticks]);
+    }, [positions, ticks, marketOpen]);
 
     /** `silent`: the 30s background refresh, which must not flash the spinner or disable buttons. */
     const fetchData = async (silent = false) => {
